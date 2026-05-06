@@ -1,4 +1,10 @@
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public class Table {
 
@@ -19,7 +25,41 @@ public class Table {
 
     public void insert(Record r) {
         if (r.values.length != columns.size()) {
-            throw new RuntimeException("Expected " + columns.size() + " values but found " + r.values.length);
+            throw new RuntimeException(
+                "Expected " + columns.size() + " values but found " + r.values.length
+            );
+        }
+
+        for (int i = 0; i < types.size(); i++) {
+            String value = r.values[i].trim();
+            String type = types.get(i).trim().toUpperCase();
+
+            switch (type) {
+                case "INTEGER":
+                    try {
+                        Integer.parseInt(value);
+                    } catch (Exception e) {
+                        throw new RuntimeException("Invalid INTEGER for column '" +
+                                columns.get(i) + "': " + value);
+                    }
+                    break;
+
+                case "FLOAT":
+                    try {
+                        Double.parseDouble(value);
+                    } catch (Exception e) {
+                        throw new RuntimeException("Invalid FLOAT for column '" +
+                                columns.get(i) + "': " + value);
+                    }
+                    break;
+
+                case "TEXT":
+                    break;
+
+                default:
+                    throw new RuntimeException("Unknown type for column '" +
+                            columns.get(i) + "': " + type);
+            }
         }
 
         if (primaryKey != null) {
@@ -28,20 +68,38 @@ public class Table {
                 throw new RuntimeException("Invalid primary key definition");
             }
 
-            for (Record existing : records) {
-                if (existing.values[idx].trim().equals(r.values[idx].trim())) {
-                    throw new RuntimeException("Duplicate primary key: " + r.values[idx].trim());
+            String pkType = types.get(idx).trim().toUpperCase();
+            String pkValue = r.values[idx].trim();
+
+            if (pkType.equals("INTEGER")) {
+                int key;
+                try {
+                    key = Integer.parseInt(pkValue);
+                } catch (Exception e) {
+                    throw new RuntimeException("Primary key must be INTEGER: " + pkValue);
+                }
+
+                if (index.contains(key)) {
+                    throw new RuntimeException("Duplicate primary key: " + pkValue);
+                }
+
+                records.add(r);
+
+                boolean inserted = index.insert(key, r);
+                if (!inserted) {
+                    throw new RuntimeException("Duplicate primary key: " + pkValue);
+                }
+                return;
+            } else {
+                for (Record existing : records) {
+                    if (existing.values[idx].trim().equalsIgnoreCase(pkValue)) {
+                        throw new RuntimeException("Duplicate primary key: " + pkValue);
+                    }
                 }
             }
         }
 
         records.add(r);
-
-        if (primaryKey != null) {
-            int idx = columns.indexOf(primaryKey);
-            int key = Integer.parseInt(r.values[idx].trim());
-            index.insert(key, r);
-        }
     }
 
     public List<Record> select(Condition cond, String attr) {
@@ -122,13 +180,99 @@ public class Table {
 
         double result = 0;
         switch (actualFunc) {
-            case "MIN": result = Collections.min(nums); break;
-            case "MAX": result = Collections.max(nums); break;
-            case "AVG": result = nums.stream().mapToDouble(d -> d).average().orElse(0); break;
-            default: throw new RuntimeException("Unsupported aggregate: " + func);
+            case "MIN":
+                result = Collections.min(nums);
+                break;
+            case "MAX":
+                result = Collections.max(nums);
+                break;
+            case "AVG":
+                result = nums.stream().mapToDouble(d -> d).average().orElse(0);
+                break;
+            default:
+                throw new RuntimeException("Unsupported aggregate: " + func);
         }
 
         System.out.println(actualFunc + " = " + result);
+    }
+
+    public void renameColumns(List<String> newNames) {
+        if (newNames.size() != columns.size()) {
+            throw new RuntimeException("RENAME column count does not match table definition");
+        }
+
+        Set<String> seen = new HashSet<>();
+        for (String n : newNames) {
+            String clean = n.trim();
+            if (clean.isEmpty()) {
+                throw new RuntimeException("Column name cannot be empty");
+            }
+            if (seen.contains(clean.toUpperCase())) {
+                throw new RuntimeException("Duplicate column in RENAME: " + clean);
+            }
+            seen.add(clean.toUpperCase());
+        }
+
+        if (primaryKey != null) {
+            int pkIndex = columns.indexOf(primaryKey);
+            columns = new ArrayList<>(newNames);
+            primaryKey = columns.get(pkIndex);
+        } else {
+            columns = new ArrayList<>(newNames);
+        }
+    }
+
+    public void update(Map<String, String> updates, Condition cond) {
+        for (String col : updates.keySet()) {
+            if (!columns.contains(col)) {
+                throw new RuntimeException("Unknown column in UPDATE: " + col);
+            }
+        }
+
+        for (Record r : records) {
+            if (cond == null || cond.evaluate(r, columns)) {
+                for (Map.Entry<String, String> e : updates.entrySet()) {
+                    String col = e.getKey();
+                    String newVal = e.getValue();
+                    int idx = columns.indexOf(col);
+                    String type = types.get(idx).toUpperCase();
+
+                    if (type.equals("INTEGER")) {
+                        try {
+                            Integer.parseInt(newVal);
+                        } catch (Exception ex) {
+                            throw new RuntimeException("Invalid INTEGER for column '" + col + "': " + newVal);
+                        }
+                    } else if (type.equals("FLOAT")) {
+                        try {
+                            Double.parseDouble(newVal);
+                        } catch (Exception ex) {
+                            throw new RuntimeException("Invalid FLOAT for column '" + col + "': " + newVal);
+                        }
+                    }
+
+                    r.values[idx] = newVal;
+                }
+            }
+        }
+
+        if (primaryKey != null) {
+            int pkIndex = columns.indexOf(primaryKey);
+            Set<String> seen = new HashSet<>();
+            for (Record r : records) {
+                String pk = r.values[pkIndex].trim().toUpperCase();
+                if (seen.contains(pk)) {
+                    throw new RuntimeException("Duplicate primary key created by UPDATE: " + r.values[pkIndex]);
+                }
+                seen.add(pk);
+            }
+
+            index = new BST();
+            for (Record r : records) {
+                int key = Integer.parseInt(r.values[pkIndex]);
+                index.insert(key, r);
+            }
+        }
     }
 
     public void describe() {

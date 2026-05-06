@@ -24,7 +24,11 @@ public class DBMS {
                 break;
             }
 
-            parser.parse(input);
+            try {
+                parser.parse(input);
+            } catch (Exception e) {
+                System.out.println("Error: " + e.getMessage());
+            }
         }
 
         scanner.close();

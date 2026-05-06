@@ -1,7 +1,17 @@
-import java.util.*;
+import java.util.HashMap;
+import java.util.Map;
 
 public class Database {
+    String name;
     Map<String, Table> tables = new HashMap<>();
+
+    public Database() {
+        this.name = "default";
+    }
+
+    public Database(String name) {
+        this.name = name;
+    }
 
     public void addTable(String name, Table table) {
         tables.put(name.toUpperCase(), table);
@@ -14,6 +24,12 @@ public class Database {
 
     public boolean hasTable(String name) {
         return getTable(name) != null;
+    }
+
+    public void removeTable(String name) {
+        if (name != null) {
+            tables.remove(name.trim().toUpperCase());
+        }
     }
 
     public void describeAll() {

@@ -1,5 +1,10 @@
-import java.io.*;
-import java.util.*;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 public class Parser {
 
@@ -7,8 +12,13 @@ public class Parser {
     private int current = 0;
 
     Database db = new Database();
+    String currentDatabase = "default";
 
     public Parser() {
+        loadTablesFromCurrentDirectory();
+    }
+
+    private void loadTablesFromCurrentDirectory() {
         File folder = new File(".");
         File[] files = folder.listFiles();
         if (files != null) {
@@ -69,21 +79,82 @@ public class Parser {
         String cmd = input.trim().toUpperCase();
 
         try {
-            if (cmd.startsWith("CREATE TABLE")) createTable(input);
-            else if (cmd.startsWith("INSERT")) insert(input);
-            else if (cmd.startsWith("SELECT")) select(input);
-            else if (cmd.startsWith("UPDATE")) update(input);
-            else if (cmd.startsWith("DELETE")) {
+            if (cmd.startsWith("EXIT")) {
+                saveAll();
+                System.out.println("Saved. Exiting...");
+                System.exit(0);
+            } else if (cmd.startsWith("CREATE DATABASE")) {
+                createDatabase(input);
+            } else if (cmd.startsWith("USE")) {
+                useDatabase(input);
+            } else if (cmd.startsWith("CREATE TABLE")) {
+                createTable(input);
+            } else if (cmd.startsWith("INSERT")) {
+                insert(input);
+            } else if (cmd.startsWith("SELECT")) {
+                select(input);
+            } else if (cmd.startsWith("UPDATE")) {
+                update(input);
+            } else if (cmd.startsWith("DELETE")) {
                 match("DELETE");
                 parseDelete();
+            } else if (cmd.startsWith("DESCRIBE")) {
+                describe(input);
+            } else if (cmd.startsWith("INPUT")) {
+                inputFile(input);
+            } else if (cmd.startsWith("LET")) {
+                let(input);
+            } else if (cmd.startsWith("RENAME")) {
+                rename(input);
+            } else {
+                System.out.println("Invalid command");
             }
-            else if (cmd.startsWith("DESCRIBE")) describe(input);
-            else if (cmd.startsWith("INPUT")) inputFile(input);
-            else if (cmd.startsWith("LET")) let(input);
-            else System.out.println("Invalid command");
         } catch (Exception e) {
             System.out.println("Error: " + e.getMessage());
         }
+    }
+
+    private void createDatabase(String input) {
+        String[] parts = input.replace(";", "").trim().split("\\s+");
+        if (parts.length < 3) {
+            throw new RuntimeException("Invalid CREATE DATABASE syntax");
+        }
+        String dbName = parts[2];
+        File dir = new File(dbName);
+        if (!dir.exists()) {
+            dir.mkdir();
+            System.out.println("Database created: " + dbName);
+        } else {
+            System.out.println("Database already exists: " + dbName);
+        }
+    }
+
+    private void useDatabase(String input) {
+        String[] parts = input.replace(";", "").trim().split("\\s+");
+        if (parts.length < 2) {
+            throw new RuntimeException("Invalid USE syntax");
+        }
+
+        String dbName = parts[1];
+        File dir = new File(dbName);
+        if (!dir.exists() || !dir.isDirectory()) {
+            throw new RuntimeException("Database does not exist: " + dbName);
+        }
+
+        currentDatabase = dbName;
+        db = new Database(dbName);
+
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File file : files) {
+                if (file.getName().endsWith(".tbl")) {
+                    Table t = FileManager.loadTable(file.getPath());
+                    if (t != null) db.addTable(t.name, t);
+                }
+            }
+        }
+
+        System.out.println("Using database: " + dbName);
     }
 
     private void createTable(String input) {
@@ -134,7 +205,9 @@ public class Parser {
             types.add(columnType);
 
             if (a.toUpperCase().contains("PRIMARY KEY")) {
-                if (pk != null) throw new RuntimeException("Multiple primary keys are not supported");
+                if (pk != null) {
+                    throw new RuntimeException("Multiple primary keys are not supported");
+                }
                 pk = columnName;
             }
         }
@@ -180,48 +253,201 @@ public class Parser {
         String beforeFrom = input.substring(6, fromIndex).trim();
         String afterFrom = input.substring(fromIndex + 4).trim();
 
-        String tableName;
+        String tablePart;
         String whereClause = null;
 
         if (hasWhere) {
             int whereIndex = afterFrom.toUpperCase().indexOf("WHERE");
-            tableName = afterFrom.substring(0, whereIndex).trim().replace(";", "");
+            tablePart = afterFrom.substring(0, whereIndex).trim().replace(";", "");
             whereClause = afterFrom.substring(whereIndex + 5).replace(";", "").trim();
         } else {
-            tableName = afterFrom.replace(";", "").trim();
+            tablePart = afterFrom.replace(";", "").trim();
         }
 
-        if (tableName.contains(",")) {
-            throw new RuntimeException("Multi-table SELECT is not supported");
+        List<String> tableNames = new ArrayList<>();
+        for (String t : tablePart.split(",")) {
+            tableNames.add(t.trim());
         }
 
-        Table t = db.getTable(tableName);
-        if (t == null) {
-            System.out.println("Error: Table '" + tableName + "' does not exist");
+        if (tableNames.size() == 1) {
+            Table t = db.getTable(tableNames.get(0));
+            if (t == null) {
+                System.out.println("Error: Table '" + tableNames.get(0) + "' does not exist");
+                return;
+            }
+
+            Condition cond = (whereClause != null && !whereClause.isEmpty()) ? new Condition(whereClause) : null;
+            List<Record> result = t.select(cond, null);
+
+            if (beforeFrom.contains("(")) {
+                String func = beforeFrom.substring(0, beforeFrom.indexOf("(")).trim().toUpperCase();
+                String attr = beforeFrom.substring(beforeFrom.indexOf("(") + 1, beforeFrom.indexOf(")")).trim();
+
+                if (func.equals("AVERAGE")) func = "AVG";
+                t.aggregate(func, attr, result);
+                return;
+            }
+
+            List<String> attrs;
+            if (beforeFrom.equals("*")) attrs = t.columns;
+            else attrs = Arrays.asList(beforeFrom.split(","));
+
+            t.print(result, attrs);
             return;
         }
 
+        multiTableSelect(beforeFrom, tableNames, whereClause);
+    }
+
+    private void multiTableSelect(String beforeFrom, List<String> tableNames, String whereClause) {
+        List<Table> tables = new ArrayList<>();
+        for (String name : tableNames) {
+            Table t = db.getTable(name);
+            if (t == null) {
+                throw new RuntimeException("Table '" + name + "' does not exist");
+            }
+            tables.add(t);
+        }
+
+        List<String> combinedColumns = new ArrayList<>();
+        for (Table t : tables) {
+            combinedColumns.addAll(t.columns);
+        }
+
+        List<Record> combinedRecords = cartesianProduct(tables, 0, new ArrayList<>());
+
         Condition cond = (whereClause != null && !whereClause.isEmpty()) ? new Condition(whereClause) : null;
-        List<Record> result = t.select(cond, null);
+        List<Record> filtered = new ArrayList<>();
+        for (Record r : combinedRecords) {
+            if (cond == null || cond.evaluate(r, combinedColumns)) {
+                filtered.add(r);
+            }
+        }
 
         if (beforeFrom.contains("(")) {
             String func = beforeFrom.substring(0, beforeFrom.indexOf("(")).trim().toUpperCase();
             String attr = beforeFrom.substring(beforeFrom.indexOf("(") + 1, beforeFrom.indexOf(")")).trim();
 
-            if (func.equals("AVERAGE")) func = "AVG";
-            t.aggregate(func, attr, result);
+            int idx = combinedColumns.indexOf(attr);
+            if (idx < 0) throw new RuntimeException("Unknown column: " + attr);
+
+            if (func.equals("COUNT")) {
+                System.out.println("COUNT = " + filtered.size());
+                return;
+            }
+
+            List<Double> nums = new ArrayList<>();
+            for (Record r : filtered) {
+                nums.add(Double.parseDouble(r.values[idx]));
+            }
+
+            if (nums.isEmpty()) {
+                System.out.println(func + " = 0");
+                return;
+            }
+
+            if (func.equals("MIN")) System.out.println("MIN = " + Collections.min(nums));
+            else if (func.equals("MAX")) System.out.println("MAX = " + Collections.max(nums));
+            else if (func.equals("AVERAGE") || func.equals("AVG")) {
+                double avg = nums.stream().mapToDouble(d -> d).average().orElse(0);
+                System.out.println("AVG = " + avg);
+            } else {
+                throw new RuntimeException("Unsupported aggregate: " + func);
+            }
             return;
         }
 
         List<String> attrs;
-        if (beforeFrom.equals("*")) attrs = t.columns;
-        else attrs = Arrays.asList(beforeFrom.split(","));
+        if (beforeFrom.equals("*")) {
+            attrs = combinedColumns;
+        } else {
+            attrs = new ArrayList<>();
+            for (String a : beforeFrom.split(",")) {
+                attrs.add(a.trim());
+            }
+        }
 
-        t.print(result, attrs);
+        printCombined(filtered, combinedColumns, attrs);
+    }
+
+    private List<Record> cartesianProduct(List<Table> tables, int idx, List<String> currentValues) {
+        List<Record> result = new ArrayList<>();
+
+        if (idx == tables.size()) {
+            result.add(new Record(currentValues.toArray(new String[0])));
+            return result;
+        }
+
+        Table currentTable = tables.get(idx);
+        for (Record r : currentTable.records) {
+            List<String> nextValues = new ArrayList<>(currentValues);
+            nextValues.addAll(Arrays.asList(r.values));
+            result.addAll(cartesianProduct(tables, idx + 1, nextValues));
+        }
+
+        return result;
+    }
+
+    private void printCombined(List<Record> result, List<String> allColumns, List<String> attrs) {
+        if (result.isEmpty()) {
+            System.out.println("Nothing found");
+            return;
+        }
+
+        System.out.println(String.join(" | ", attrs));
+
+        int count = 1;
+        for (Record r : result) {
+            List<String> row = new ArrayList<>();
+            for (String attr : attrs) {
+                int idx = allColumns.indexOf(attr);
+                if (idx < 0) throw new RuntimeException("Unknown column: " + attr);
+                row.add(r.values[idx]);
+            }
+            System.out.println(count++ + ". " + String.join(" | ", row));
+        }
     }
 
     private void update(String input) {
-        System.out.println("UPDATE not fully implemented");
+        String upper = input.toUpperCase();
+        int setIndex = upper.indexOf("SET");
+        if (setIndex < 0) {
+            throw new RuntimeException("Missing SET clause");
+        }
+
+        String tableName = input.substring(6, setIndex).trim();
+        Table t = db.getTable(tableName);
+        if (t == null) {
+            throw new RuntimeException("Table '" + tableName + "' does not exist");
+        }
+
+        String afterSet = input.substring(setIndex + 3).trim();
+        String setPart;
+        String whereClause = null;
+
+        int whereIndex = afterSet.toUpperCase().indexOf("WHERE");
+        if (whereIndex >= 0) {
+            setPart = afterSet.substring(0, whereIndex).trim();
+            whereClause = afterSet.substring(whereIndex + 5).replace(";", "").trim();
+        } else {
+            setPart = afterSet.replace(";", "").trim();
+        }
+
+        Map<String, String> updates = new HashMap<>();
+        String[] assigns = setPart.split(",");
+        for (String a : assigns) {
+            String[] parts = a.split("=", 2);
+            if (parts.length != 2) {
+                throw new RuntimeException("Invalid assignment in UPDATE: " + a);
+            }
+            String col = parts[0].trim();
+            String val = parts[1].trim().replace("\"", "");
+            updates.put(col, val);
+        }
+
+        Condition cond = (whereClause != null && !whereClause.isEmpty()) ? new Condition(whereClause) : null;
+        t.update(updates, cond);
+        System.out.println("Updated rows in " + t.name);
     }
 
     private void parseDelete() {
@@ -250,8 +476,8 @@ public class Parser {
         expect(";");
 
         if (cond == null) {
-            t.clear();
-            System.out.println("All rows deleted from " + t.name);
+            db.removeTable(tableName);
+            System.out.println("Table removed: " + tableName);
         } else {
             t.delete(cond);
             System.out.println("Deleted matching rows from " + t.name);
@@ -260,7 +486,8 @@ public class Parser {
 
     private void describe(String input) {
         String trimmed = input.trim();
-        if (trimmed.equalsIgnoreCase("DESCRIBE ALL;") || trimmed.equalsIgnoreCase("DESCRIBE;")) {
+
+        if (trimmed.equalsIgnoreCase("DESCRIBE ALL;")) {
             db.describeAll();
             return;
         }
@@ -276,7 +503,7 @@ public class Parser {
             return;
         }
 
-        db.describeAll();
+        throw new RuntimeException("Invalid DESCRIBE syntax");
     }
 
     private void inputFile(String input) {
@@ -286,6 +513,37 @@ public class Parser {
         }
         String file = parts[1].replace(";", "");
         FileManager.executeFile(file, this);
+    }
+
+    private void rename(String input) {
+        String trimmed = input.trim();
+        int openParen = trimmed.indexOf("(");
+        int closeParen = trimmed.lastIndexOf(")");
+
+        if (openParen < 0 || closeParen < 0 || closeParen <= openParen) {
+            throw new RuntimeException("Invalid RENAME syntax");
+        }
+
+        String beforeParen = trimmed.substring(0, openParen).replace(";", "").trim();
+        String[] parts = beforeParen.split("\\s+");
+        if (parts.length < 2) {
+            throw new RuntimeException("Invalid RENAME syntax");
+        }
+
+        String tableName = parts[1];
+        Table t = db.getTable(tableName);
+        if (t == null) {
+            throw new RuntimeException("Table '" + tableName + "' does not exist");
+        }
+
+        String inside = trimmed.substring(openParen + 1, closeParen).trim();
+        List<String> newNames = new ArrayList<>();
+        for (String s : inside.split(",")) {
+            newNames.add(s.trim());
+        }
+
+        t.renameColumns(newNames);
+        System.out.println("Renamed columns of " + tableName);
     }
 
     private void let(String input) {
@@ -338,8 +596,9 @@ public class Parser {
         }
 
         List<String> selectedColumns;
-        if (attrPart.equals("*")) selectedColumns = new ArrayList<>(oldTable.columns);
-        else {
+        if (attrPart.equals("*")) {
+            selectedColumns = new ArrayList<>(oldTable.columns);
+        } else {
             selectedColumns = new ArrayList<>();
             for (String attr : attrPart.split(",")) {
                 String clean = attr.trim();

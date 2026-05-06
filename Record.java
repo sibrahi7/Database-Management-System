@@ -7,4 +7,17 @@ public class Record {
             this.values[i] = values[i].trim().replace("\"", "");
         }
     }
+
+    public String get(int index) {
+        return values[index];
+    }
+
+    public int size() {
+        return values.length;
+    }
+
+    @Override
+    public String toString() {
+        return String.join(",", values);
+    }
 }

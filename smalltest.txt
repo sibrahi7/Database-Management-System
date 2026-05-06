@@ -1,0 +1,4 @@
+create table st(id integer primary key, name text, gpa float);
+insert st values(1, "Abe", 3.5);
+select * from st;
+exit;

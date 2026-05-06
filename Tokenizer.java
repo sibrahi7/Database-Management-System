@@ -1,4 +1,6 @@
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 
 public class Tokenizer {
 
@@ -43,26 +45,32 @@ public class Tokenizer {
     }
 
     private void readWord() {
-        int start = pos;
+    int start = pos;
 
-        while (pos < input.length()) {
-            char c = input.charAt(pos);
-            if (Character.isLetterOrDigit(c) || c == '_') pos++;
-            else break;
+    while (pos < input.length()) {
+        char c = input.charAt(pos);
+        if (Character.isLetterOrDigit(c) || c == '_' || c == '-' || c == '.') {
+            pos++;
+        } else {
+            break;
         }
-
-        String word = input.substring(start, pos);
-        String upper = word.toUpperCase();
-
-        if (KEYWORDS.contains(upper)) tokens.add(new Token(TokenType.KEYWORD, upper));
-        else tokens.add(new Token(TokenType.IDENTIFIER, word));
     }
+
+    String word = input.substring(start, pos);
+    String upper = word.toUpperCase();
+
+    if (KEYWORDS.contains(upper)) {
+        tokens.add(new Token(TokenType.KEYWORD, upper));
+    } else {
+        tokens.add(new Token(TokenType.IDENTIFIER, word));
+    }
+}
 
     private void readNumber() {
         int start = pos;
 
         while (pos < input.length() &&
-               (Character.isDigit(input.charAt(pos)) || input.charAt(pos) == '.')) {
+            (Character.isDigit(input.charAt(pos)) || input.charAt(pos) == '.')) {
             pos++;
         }
 
@@ -102,7 +110,7 @@ public class Tokenizer {
                 pos++;
             }
         } else {
-            throw new RuntimeException("Invalid char: " + c);
+                pos++;
+            }
         }
     }
-}
